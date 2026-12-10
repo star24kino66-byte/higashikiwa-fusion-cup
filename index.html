@@ -9,10 +9,9 @@
      管理画面で大会名・ロゴを変更した場合は、ここも合わせて更新して再デプロイが必要。 -->
 <meta property="og:title" content="ＵＪＢ　ＦＵＳＩＯＮ　ＣＵＰ２０２６">
 <meta property="og:description" content="4つの想いがひとつになる。交流・挑戦・友情・団結">
-<meta property="og:image" content="https://pub-8c07059c9f7f49cfa56d853aacd55e84.r2.dev/logo/logo_1784180605491.jpg">
+<meta property="og:image" content="https://star24kino66-byte.github.io/higashikiwa-fusion-cup/media/logo/logo_1784180605491.jpg">
 <meta property="og:type" content="website">
-<!-- Supabase SDK -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.110.2"></script>
+<!-- 静的アーカイブ版：Supabase SDKは不使用（data/*.jsonを参照） -->
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.2/cropper.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -23,7 +22,87 @@
 <script>
 const SUPABASE_URL = 'https://xohjlirseoyuklehqrmx.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_0dcx37bRhzPywFX59OBERA_E6UMWVp5';
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+/* ---------- 静的アーカイブ版：Supabaseの代わりに data/*.json を返す窓口 ----------
+ * 2026/12 静的化。DBへの問い合わせはすべてこの窓口で受け、承認済みデータを書き出した
+ * data/*.json から返す。書き込み系（投稿・いいね・名簿提出・管理操作）はすべて
+ * 「記録保存版のため不可」のエラーを返す。既存コードは supabase-js と同じ呼び出し形のまま動く。
+ */
+const STATIC_ARCHIVE = true;
+const STATIC_READONLY_MSG = 'このサイトは大会の記録保存版のため、投稿・編集はできません。';
+const STATIC_TABLES = {
+  games:'games', tournament_blocks:'tournament_blocks', awards:'awards', teams:'teams',
+  photos:'photos', messages:'messages', settings:'settings', donors:'donors',
+  donation_settings:'donation_settings', album:'album'
+};
+const STATIC_ACCESS_COUNT = 1992;
+const _staticCache = {};
+// 画像パス（media/...）は既存コードの「http始まりなら画像として表示」判定に合わせ、ページ位置基準の絶対URLに直して返す
+const STATIC_MEDIA_BASE = new URL('media/', location.href).href;
+function _staticAbs(v){
+  if(typeof v==='string') return v.indexOf('media/')===0 ? STATIC_MEDIA_BASE+v.slice(6) : v;
+  if(Array.isArray(v)) return v.map(_staticAbs);
+  if(v&&typeof v==='object'){ const o={}; Object.keys(v).forEach(k=>{ o[k]=_staticAbs(v[k]); }); return o; }
+  return v;
+}
+function _staticLoad(table){
+  if(!STATIC_TABLES[table]) return Promise.resolve([]); // 管理用テーブル等は空として扱う
+  if(!_staticCache[table]){
+    _staticCache[table] = fetch('data/'+STATIC_TABLES[table]+'.json', {cache:'no-cache'})
+      .then(r=>{ if(!r.ok) throw new Error('data/'+table+'.json '+r.status); return r.json(); })
+      .then(_staticAbs)
+      .catch(e=>{ delete _staticCache[table]; throw e; });
+  }
+  return _staticCache[table];
+}
+function _staticReadonly(){ return Promise.resolve({data:null, error:{message:STATIC_READONLY_MSG}, count:null}); }
+function _staticQuery(table){
+  const q = {table, write:false, filters:[], orders:[], lim:null, single:false, head:false, count:null};
+  const b = {
+    select(cols, opts){ if(opts){ if(opts.head) q.head=true; if(opts.count) q.count=opts.count; } return b; },
+    insert(){ q.write=true; return b; }, update(){ q.write=true; return b; },
+    upsert(){ q.write=true; return b; }, delete(){ q.write=true; return b; },
+    eq(c,v){ q.filters.push(r=>r[c]===v); return b; },
+    neq(c,v){ q.filters.push(r=>r[c]!==v); return b; },
+    in(c,arr){ q.filters.push(r=>(arr||[]).indexOf(r[c])>-1); return b; },
+    match(obj){ Object.keys(obj||{}).forEach(k=>q.filters.push(r=>r[k]===obj[k])); return b; },
+    order(c,o){ q.orders.push([c, !(o&&o.ascending===false)]); return b; },
+    limit(n){ q.lim=n; return b; },
+    single(){ q.single=true; return b; },
+    maybeSingle(){ q.single=true; return b; },
+    _exec(){
+      if(q.write) return _staticReadonly();
+      if(table==='access_log') return Promise.resolve({data:null, error:null, count:STATIC_ACCESS_COUNT});
+      return _staticLoad(table).then(rows=>{
+        let out = rows.filter(r=>q.filters.every(f=>f(r)));
+        q.orders.slice().reverse().forEach(([c,asc])=>{
+          out = out.slice().sort((a,b2)=>{ const x=a[c], y=b2[c]; if(x===y) return 0; if(x==null) return 1; if(y==null) return -1; return (x<y?-1:1)*(asc?1:-1); });
+        });
+        if(q.lim!=null) out = out.slice(0,q.lim);
+        const count = out.length;
+        if(q.head) return {data:null, error:null, count};
+        if(q.single) return out.length ? {data:out[0], error:null, count} : {data:null, error:{message:'not found'}, count:0};
+        return {data:out, error:null, count};
+      }).catch(e=>({data:null, error:{message:String(e&&e.message||e)}, count:null}));
+    },
+    then(res, rej){ return b._exec().then(res, rej); },
+    catch(rej){ return b._exec().catch(rej); },
+    finally(fn){ return b._exec().finally(fn); }
+  };
+  return b;
+}
+const sb = {
+  from(table){ return _staticQuery(table); },
+  rpc(){ return _staticReadonly(); },
+  channel(){ const ch={ on(){ return ch; }, subscribe(){ return ch; }, unsubscribe(){ return Promise.resolve('ok'); } }; return ch; },
+  removeChannel(){ return Promise.resolve('ok'); },
+  auth: {
+    getSession(){ return Promise.resolve({data:{session:null}, error:null}); },
+    signInWithPassword(){ return Promise.resolve({data:{user:null, session:null}, error:{message:STATIC_READONLY_MSG}}); },
+    signOut(){ return Promise.resolve({error:null}); },
+    updateUser(){ return Promise.resolve({data:null, error:{message:STATIC_READONLY_MSG}}); }
+  },
+  storage: { from(){ return { remove(){ return Promise.resolve({data:[], error:null}); } }; } }
+};
 // 管理者ログイン用メールアドレス（Supabase Authのユーザー作成時と同じものを設定）
 const ADMIN_EMAIL = 'higashikiwa50th-staff@example.com';
 
@@ -85,6 +164,7 @@ const STORAGE_PUBLIC_URL='https://pub-8c07059c9f7f49cfa56d853aacd55e84.r2.dev';
 const SUPABASE_LEGACY_BUCKET='photos'; // 移行前の既存データ（フルURL）解決用。新規保存には使わない。
 
 async function storageUpload(path, blob, options){
+  if(STATIC_ARCHIVE) return {data:null, error:{message:STATIC_READONLY_MSG}};
   try{
     const contentType=(options&&options.contentType)||(blob&&blob.type)||'image/jpeg';
     const res=await fetch(STORAGE_WORKER_URL+'/'+path, {
@@ -102,6 +182,7 @@ async function storageUpload(path, blob, options){
   }
 }
 async function storageDelete(paths){
+  if(STATIC_ARCHIVE) return {data:null, error:{message:STATIC_READONLY_MSG}};
   if(!paths||!paths.length) return {data:[], error:null};
   try{
     const r2Promise=Promise.all(paths.map(p=>
@@ -123,7 +204,7 @@ async function storageDelete(paths){
   }
 }
 function storageGetUrl(path){
-  return STORAGE_PUBLIC_URL+'/'+path;
+  return STATIC_MEDIA_BASE+path; // 静的アーカイブ版：リポジトリ内のmedia/フォルダを参照（絶対URL）
 }
 function storagePathFromUrl(url){
   if(!url) return null;
@@ -147,6 +228,7 @@ function storagePathFromUrl(url){
 function resolveMediaUrl(value){
   if(!value) return value;
   if(/^https?:\/\//.test(value)) return value; // 既存データ（フルURL）はそのまま
+  if(/^media\//.test(value)) return value; // 静的アーカイブ版：書き出し時に変換済みのローカルパス
   return storageGetUrl(value); // 新データ（パスのみ）はURLを組み立てる
 }
 // toStoragePath：DBの値（パス or フルURL）→ Storage削除等に使うバケット内パスに変換。
@@ -348,6 +430,7 @@ table.pl-roster .pos-cell{color:#9e1f30;font-weight:700;white-space:nowrap;}
 
 /* 投稿フォーム分離 */
 .cheer-submit-section{margin-top:.8rem;}
+.photo-submit-section{margin-top:.8rem;}
 
 /* DASHBOARD */
 .dash-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;}
@@ -1286,6 +1369,14 @@ img{
 <!-- PHOTO CON -->
 <div class="sc" id="photoSection">
   <div class="sl">フォトベスト9</div>
+  <div class="best9-description">
+    <span class="best9-desc-item">🏅 <b>運営が選んだ6枚</b></span>
+    <span class="best9-desc-sep">＋</span>
+    <span class="best9-desc-item">👍 <b>みんなが選んだ3枚</b></span>
+  </div>
+  <div id="best9Grid"></div>
+  <button class="more-btn" onclick="openModal('photo')">すべての投稿写真を見る</button>
+  <div class="photo-submit-section">
   <!-- 期間前メッセージ -->
   <div id="photoBeforeNotice" style="display:none;" class="period-notice period-before">
     <div class="period-notice-icon">📅</div>
@@ -1298,19 +1389,12 @@ img{
   <div id="photoAfterNotice" style="display:none;" class="period-notice period-after">
     <div class="period-notice-icon">🔒</div>
     <div class="period-notice-text">
-      <b>フォトベスト9の公開期間が終了しました</b>
+      <b>フォトベスト9の投稿受付を終了しました</b>
       <span>たくさんのご投稿ありがとうございました！</span>
     </div>
   </div>
-  <!-- 期間中コンテンツ -->
+  <!-- 期間中コンテンツ（投稿フォームのみ。写真一覧は期間外も常に表示） -->
   <div id="photoInPeriod">
-    <div class="best9-description">
-      <span class="best9-desc-item">🏅 <b>運営が選んだ6枚</b></span>
-      <span class="best9-desc-sep">＋</span>
-      <span class="best9-desc-item">👍 <b>みんなが選んだ3枚</b></span>
-    </div>
-    <div id="best9Grid"></div>
-    <button class="more-btn" onclick="openModal('photo')">すべての投稿写真を見る</button>
   <div class="uf">
     <div class="ut">📸 写真を投稿する</div>
     <div id="photoDeadlineNotice" style="display:none;" class="deadline-notice"></div>
@@ -1352,6 +1436,7 @@ img{
     </div>
   </div>
   </div><!-- /photoInPeriod -->
+  </div><!-- /photo-submit-section -->
 </div><!-- /sc photo -->
 
 <div class="admin-entry" style="display:none;" onclick="openAdminLogin()">🔒 管理者ログイン</div>
